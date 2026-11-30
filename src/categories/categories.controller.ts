@@ -1,7 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, NotFoundException, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { Transform } from 'class-transformer';
 import { IsString, MaxLength, MinLength } from 'class-validator';
-import { BusinessId } from '../common/business.js';
+import { BusinessId, MinRole } from '../common/business.js';
+import { Role } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 export class CategoryDto {
@@ -16,6 +17,7 @@ export class CategoryDto {
 export class CategoriesController {
   constructor(private readonly prisma: PrismaService) {}
 
+  @MinRole(Role.SELLER)
   @Get()
   list(@BusinessId() businessId: string) {
     return this.prisma.category.findMany({

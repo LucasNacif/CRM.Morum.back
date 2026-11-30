@@ -1,9 +1,12 @@
 import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
+import { WithoutBusiness } from '../common/business.js';
 import { CurrentUser, Public, type AuthUser } from '../common/decorators.js';
 import { ChangePasswordDto, LoginDto } from './auth.dto.js';
 import { AuthService } from './auth.service.js';
 
+/** Rutas de la cuenta: valen igual en cualquier emprendimiento. */
+@WithoutBusiness()
 @Controller('auth')
 export class AuthController {
   constructor(private readonly auth: AuthService) {}

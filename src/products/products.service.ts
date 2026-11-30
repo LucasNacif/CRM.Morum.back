@@ -164,18 +164,31 @@ export class ProductsService {
   }
 
   /**
-   * Busca por lo que lee el escáner: el código de barras exacto. Si la prenda es del otro
-   * emprendimiento se avisa cuál, para que el front ofrezca cambiar.
+   * Busca por lo que lee el escáner: el código de barras exacto. Si la prenda es de otro
+   * emprendimiento del mismo usuario se avisa cuál, para que el front ofrezca cambiar. Si es de
+   * un negocio ajeno se responde como si no existiera.
    */
-  async lookup(businessId: string, code: string) {
+  async lookup(businessId: string, userId: string, code: string) {
     const value = code.trim();
     const variant = await this.prisma.variant.findUnique({
       where: { barcode: value },
-      include: { product: { select: { id: true, name: true, brand: true, isActive: true, business: true } } },
+      include: {
+        product: {
+          select: {
+            id: true,
+            name: true,
+            brand: true,
+            isActive: true,
+            business: { select: { id: true, name: true, members: { where: { userId }, select: { role: true } } } },
+          },
+        },
+      },
     });
-    if (!variant) throw new NotFoundException(`No hay ninguna prenda con el código ${value}`);
+    const notFound = new NotFoundException(`No hay ninguna prenda con el código ${value}`);
+    if (!variant) throw notFound;
     const { business, ...product } = variant.product;
     if (business.id !== businessId) {
+      if (business.members.length === 0) throw notFound;
       throw new ConflictException({
         statusCode: 409,
         message: `Esta prenda es de ${business.name}`,

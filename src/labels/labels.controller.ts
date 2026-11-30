@@ -23,7 +23,8 @@ import {
 } from 'class-validator';
 import bwipjs from 'bwip-js/node';
 import PDFDocument from 'pdfkit';
-import { BusinessId } from '../common/business.js';
+import { BusinessId, MinRole } from '../common/business.js';
+import { Role } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const MM = 72 / 25.4;
@@ -177,6 +178,8 @@ export class LabelsService {
   }
 }
 
+/** Imprimir etiquetas no revela costos: lo puede hacer también el vendedor. */
+@MinRole(Role.SELLER)
 @Controller('labels')
 export class LabelsController {
   constructor(private readonly labels: LabelsService) {}

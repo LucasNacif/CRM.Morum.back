@@ -16,7 +16,7 @@ async function main() {
 
   // Si el usuario ya existe no se toca: el seed corre en cada deploy y no debe pisar
   // una contraseña cambiada desde la app.
-  await prisma.user.upsert({
+  const admin = await prisma.user.upsert({
     where: { email },
     update: {},
     create: { email, passwordHash: await bcrypt.hash(password, 12), name: process.env.ADMIN_NAME ?? 'Admin' },
@@ -30,6 +30,12 @@ async function main() {
   ]) {
     await prisma.business.upsert({ where: { id: business.id }, update: {}, create: { id: business.id, name: business.name } });
     await prisma.settings.upsert({ where: { businessId: business.id }, update: {}, create: { businessId: business.id } });
+    // Si ya es miembro no se toca: el rol pudo cambiarse desde la app.
+    await prisma.membership.upsert({
+      where: { userId_businessId: { userId: admin.id, businessId: business.id } },
+      update: {},
+      create: { userId: admin.id, businessId: business.id, role: 'OWNER' },
+    });
     // Solo en un negocio sin categorías: las que se borren desde la app no tienen que volver en cada deploy.
     if ((await prisma.category.count({ where: { businessId: business.id } })) === 0) {
       await prisma.category.createMany({

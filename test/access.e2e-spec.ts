@@ -1,0 +1,299 @@
+import type { NestExpressApplication } from '@nestjs/platform-express';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import type { PrismaService } from '../src/prisma/prisma.service.js';
+import { createApp, createUser, resetDatabase, sessionFor } from './helpers.js';
+
+type Session = Awaited<ReturnType<typeof sessionFor>>;
+
+/** Lo que cada negocio tiene cargado para los tests: un producto, una venta y una compra. */
+interface Fixture {
+  categoryId: string;
+  productId: string;
+  variantId: string;
+  barcode: string;
+  saleId: string;
+  purchaseId: string;
+}
+
+let app: NestExpressApplication;
+let prisma: PrismaService;
+let ownerA: Session;
+let ownerB: Session;
+let sellerA: Session;
+let adminA: Session;
+/** Dueño en A y vendedor en B: el caso de quien maneja varios emprendimientos. */
+let both: Session;
+let a: Fixture;
+let b: Fixture;
+
+async function load(owner: Session, business: string, barcode: string): Promise<Fixture> {
+  const api = owner.as(business);
+  const category = await api.post('/categories', { name: `Remeras ${business}` }).expect(201);
+  const product = await api
+    .post('/products', {
+      name: `Remera ${business}`,
+      categoryId: category.body.id,
+      variants: [{ size: 'M', color: 'Negro', cost: 100, price: 250, initialStock: 5, barcode }],
+    })
+    .expect(201);
+  const variantId = product.body.variants[0].id;
+  const sale = await api
+    .post('/sales', { items: [{ variantId, quantity: 1 }], payments: [{ amount: 250, method: 'CASH' }] })
+    .expect(201);
+  const purchase = await api.post('/purchases', { items: [{ variantId, quantity: 2, unitCost: 120, price: 260 }] }).expect(201);
+  return {
+    categoryId: category.body.id,
+    productId: product.body.id,
+    variantId,
+    barcode,
+    saleId: sale.body.id,
+    purchaseId: purchase.body.id,
+  };
+}
+
+beforeAll(async () => {
+  ({ app, prisma } = await createApp());
+  await resetDatabase(prisma);
+  await prisma.business.createMany({ data: [{ id: 'a', name: 'Negocio A' }, { id: 'b', name: 'Negocio B' }] });
+  await createUser(prisma, 'owner-a@test.local', { a: 'OWNER' });
+  await createUser(prisma, 'owner-b@test.local', { b: 'OWNER' });
+  await createUser(prisma, 'seller-a@test.local', { a: 'SELLER' });
+  await createUser(prisma, 'admin-a@test.local', { a: 'ADMIN' });
+  await createUser(prisma, 'both@test.local', { a: 'OWNER', b: 'SELLER' });
+  [ownerA, ownerB, sellerA, adminA, both] = await Promise.all(
+    ['owner-a', 'owner-b', 'seller-a', 'admin-a', 'both'].map((name) => sessionFor(app, `${name}@test.local`)),
+  );
+  a = await load(ownerA, 'a', '11110001');
+  b = await load(ownerB, 'b', '22220001');
+});
+
+afterAll(async () => {
+  await app?.close();
+});
+
+describe('aislamiento entre negocios', () => {
+  it('sin membresía no se entra a un negocio, exista o no', async () => {
+    const routes = [
+      '/products',
+      '/variants',
+      '/variants/catalog',
+      '/sales',
+      '/sales/pending',
+      '/purchases',
+      '/categories',
+      '/settings',
+      '/reports/dashboard',
+      '/members',
+    ];
+    for (const path of routes) {
+      const res = await ownerA.as('b').get(path);
+      expect(res.status, `GET ${path}`).toBe(403);
+    }
+    await ownerA.as('no-existe').get('/products').expect(403);
+    await ownerA
+      .as('b')
+      .post('/sales', { items: [{ variantId: b.variantId, quantity: 1 }] })
+      .expect(403);
+  });
+
+  it('los ids de otro negocio no se encuentran ni se modifican', async () => {
+    const api = ownerA.as('a');
+    const attempts: [string, () => Promise<{ status: number }>][] = [
+      ['ver producto', () => api.get(`/products/${b.productId}`)],
+      ['editar producto', () => api.patch(`/products/${b.productId}`, { name: 'Hackeado' })],
+      ['precio de producto', () => api.post(`/products/${b.productId}/price`, { price: 1 })],
+      ['borrar producto', () => api.delete(`/products/${b.productId}`)],
+      ['agregar variante', () => api.post(`/products/${b.productId}/variants`, { size: 'L', color: 'Rojo', cost: 1, price: 1 })],
+      ['subir foto', () => api.post(`/products/${b.productId}/images/upload`)],
+      ['editar variante', () => api.patch(`/variants/${b.variantId}`, { price: 1 })],
+      ['borrar variante', () => api.delete(`/variants/${b.variantId}`)],
+      ['escanear', () => api.get(`/variants/lookup?code=${b.barcode}`)],
+      ['ver venta', () => api.get(`/sales/${b.saleId}`)],
+      ['cobrar venta', () => api.post(`/sales/${b.saleId}/payments`, { amount: 1, method: 'CASH' })],
+      ['sumar a venta', () => api.post(`/sales/${b.saleId}/items`, { items: [{ variantId: a.variantId, quantity: 1 }] })],
+      ['entregar venta', () => api.post(`/sales/${b.saleId}/deliver`)],
+      ['revisar sobreventa', () => api.post(`/sales/${b.saleId}/oversold-reviewed`)],
+      ['anular venta', () => api.post(`/sales/${b.saleId}/cancel`)],
+      ['vender prenda ajena', () => api.post('/sales', { items: [{ variantId: b.variantId, quantity: 1 }] })],
+      ['ver compra', () => api.get(`/purchases/${b.purchaseId}`)],
+      ['comprar prenda ajena', () => api.post('/purchases', { items: [{ variantId: b.variantId, quantity: 1, unitCost: 1, price: 1 }] })],
+      ['ajustar stock', () => api.post('/stock/adjustments', { variantId: b.variantId, mode: 'set', quantity: 0 })],
+      ['editar categoría', () => api.patch(`/categories/${b.categoryId}`, { name: 'Hackeada' })],
+      ['borrar categoría', () => api.delete(`/categories/${b.categoryId}`)],
+      ['etiquetas', () => api.post('/labels/pdf', { layout: 'a4-24', items: [{ variantId: b.variantId, copies: 1 }] })],
+    ];
+    for (const [name, attempt] of attempts) {
+      const { status } = await attempt();
+      expect([400, 404, 409], name).toContain(status);
+    }
+
+    // Nada del negocio B cambió.
+    const variant = await prisma.variant.findUniqueOrThrow({ where: { id: b.variantId }, include: { product: true } });
+    expect(variant.stock).toBe(6);
+    expect(variant.price.toNumber()).toBe(260);
+    expect(variant.isActive).toBe(true);
+    expect(variant.product.name).toBe('Remera b');
+    const sale = await prisma.sale.findUniqueOrThrow({ where: { id: b.saleId }, include: { payments: true, items: true } });
+    expect(sale.status).toBe('COMPLETED');
+    expect(sale.payments).toHaveLength(1);
+    expect(sale.items).toHaveLength(1);
+    expect(await prisma.category.count({ where: { id: b.categoryId, name: 'Remeras b' } })).toBe(1);
+  });
+
+  it('las listas solo traen lo del negocio activo', async () => {
+    const api = ownerA.as('a');
+    const products = await api.get('/products').expect(200);
+    expect(products.body.items.map((p: { name: string }) => p.name)).toEqual(['Remera a']);
+    const catalog = await api.get('/variants/catalog').expect(200);
+    expect(catalog.body.map((v: { id: string }) => v.id)).toEqual([a.variantId]);
+    const sales = await api.get('/sales').expect(200);
+    expect(sales.body.items.map((s: { id: string }) => s.id)).toEqual([a.saleId]);
+    const purchases = await api.get('/purchases').expect(200);
+    expect(purchases.body.items.map((p: { id: string }) => p.id)).toEqual([a.purchaseId]);
+  });
+
+  it('quien tiene los dos negocios ve los dos y el escaneo le ofrece cambiar', async () => {
+    const me = await both.as().get('/auth/me').expect(200);
+    expect(me.body.businesses).toEqual([
+      { id: 'a', name: 'Negocio A', role: 'OWNER' },
+      { id: 'b', name: 'Negocio B', role: 'SELLER' },
+    ]);
+    const lookup = await both.as('a').get(`/variants/lookup?code=${b.barcode}`).expect(409);
+    expect(lookup.body.businessId).toBe('b');
+
+    const meA = await ownerA.as().get('/auth/me').expect(200);
+    expect(meA.body.businesses).toEqual([{ id: 'a', name: 'Negocio A', role: 'OWNER' }]);
+  });
+
+  it('las rutas de la cuenta no dependen del negocio del header', async () => {
+    await ownerA.as('b').get('/auth/me').expect(200);
+  });
+});
+
+describe('roles', () => {
+  it('el vendedor vende, cobra y consulta sin ver costos', async () => {
+    const api = sellerA.as('a');
+    const products = await api.get('/products').expect(200);
+    expect(products.body.items[0].variants[0].price).toBeDefined();
+    expect(products.body.items[0].variants[0]).not.toHaveProperty('cost');
+
+    const sale = await api.get(`/sales/${a.saleId}`).expect(200);
+    expect(sale.body.items[0].unitPrice).toBeDefined();
+    expect(sale.body.items[0]).not.toHaveProperty('unitCost');
+
+    const dashboard = await api.get('/reports/dashboard').expect(200);
+    expect(dashboard.body.stock).not.toHaveProperty('costValue');
+    expect(dashboard.body.salesMonth).not.toHaveProperty('profit');
+    expect(dashboard.body.salesMonth.total).toBeGreaterThan(0);
+
+    await api.get('/variants/catalog').expect(200);
+    await api.get(`/variants/lookup?code=${a.barcode}`).expect(200);
+    await api.get('/categories').expect(200);
+    await api.get('/settings').expect(200);
+    await api.get('/sales/pending').expect(200);
+    await api.post('/labels/pdf', { layout: 'a4-24', items: [{ variantId: a.variantId, copies: 1 }] }).expect(200);
+
+    const created = await api
+      .post('/sales', {
+        items: [{ variantId: a.variantId, quantity: 1 }],
+        payments: [{ amount: 100, method: 'CASH' }],
+        customerName: 'Juli',
+        dueInDays: 7,
+      })
+      .expect(201);
+    expect(created.body.items[0]).not.toHaveProperty('unitCost');
+    await api.post(`/sales/${created.body.id}/payments`, { amount: 160, method: 'TRANSFER' }).expect(200);
+  });
+
+  it('el vendedor no anula, no toca productos ni stock, y no ve compras ni ajustes', async () => {
+    const api = sellerA.as('a');
+    const forbidden: [string, () => Promise<{ status: number }>][] = [
+      ['anular venta', () => api.post(`/sales/${a.saleId}/cancel`)],
+      ['revisar sobreventa', () => api.post(`/sales/${a.saleId}/oversold-reviewed`)],
+      ['crear producto', () => api.post('/products', { name: 'Nuevo' })],
+      ['editar producto', () => api.patch(`/products/${a.productId}`, { name: 'Otro' })],
+      ['cambiar precio', () => api.post(`/products/${a.productId}/price`, { price: 1 })],
+      ['aumento masivo', () => api.post('/products/prices/bulk', { percent: 10, apply: true })],
+      ['editar variante', () => api.patch(`/variants/${a.variantId}`, { price: 1 })],
+      ['ajustar stock', () => api.post('/stock/adjustments', { variantId: a.variantId, mode: 'set', quantity: 0 })],
+      ['ver compras', () => api.get('/purchases')],
+      ['cargar compra', () => api.post('/purchases', { items: [{ variantId: a.variantId, quantity: 1, unitCost: 1, price: 1 }] })],
+      ['cambiar ajustes', () => api.patch('/settings', { markupPercent: 1 })],
+      ['crear categoría', () => api.post('/categories', { name: 'Nueva' })],
+      ['ver miembros', () => api.get('/members')],
+      ['sumar miembro', () => api.post('/members', { email: 'otro@test.local', role: 'SELLER', name: 'Otro', password: '12345678' })],
+    ];
+    for (const [name, attempt] of forbidden) {
+      const { status } = await attempt();
+      expect(status, name).toBe(403);
+    }
+    const variant = await prisma.variant.findUniqueOrThrow({ where: { id: a.variantId } });
+    expect(variant.price.toNumber()).toBe(260);
+    expect((await prisma.sale.findUniqueOrThrow({ where: { id: a.saleId } })).status).toBe('COMPLETED');
+  });
+
+  it('el dueño ve los costos', async () => {
+    const products = await ownerA.as('a').get('/products').expect(200);
+    expect(Number(products.body.items[0].variants[0].cost)).toBe(120);
+  });
+});
+
+describe('miembros', () => {
+  it('el dueño suma a alguien nuevo y esa persona entra solo a ese negocio', async () => {
+    const api = ownerA.as('a');
+    const added = await api
+      .post('/members', { email: 'nueva@test.local', name: 'Nueva', password: 'clave-de-prueba', role: 'SELLER' })
+      .expect(201);
+    expect(added.body).toMatchObject({ email: 'nueva@test.local', role: 'SELLER' });
+    expect(added.body).not.toHaveProperty('passwordHash');
+
+    const nueva = await sessionFor(app, 'nueva@test.local');
+    expect(nueva.user.businesses).toEqual([{ id: 'a', name: 'Negocio A', role: 'SELLER' }]);
+    await nueva.as('b').get('/products').expect(403);
+    await api.post('/members', { email: 'nueva@test.local', role: 'SELLER' }).expect(409);
+  });
+
+  it('un email con cuenta entra con la suya, sin cambiarle la contraseña', async () => {
+    await ownerA.as('a').post('/members', { email: 'owner-b@test.local', role: 'ADMIN', password: 'otra-clave-123' }).expect(201);
+    const again = await sessionFor(app, 'owner-b@test.local');
+    expect(again.user.businesses.map((business: { id: string; role: string }) => `${business.id}:${business.role}`)).toEqual([
+      'a:ADMIN',
+      'b:OWNER',
+    ]);
+    await ownerA.as('a').delete(`/members/${ownerB.user.id}`).expect(204);
+  });
+
+  it('un email sin cuenta necesita nombre y contraseña', async () => {
+    await ownerA.as('a').post('/members', { email: 'sin-cuenta@test.local', role: 'SELLER' }).expect(400);
+  });
+
+  it('cada negocio lista solo su gente', async () => {
+    const list = await ownerB.as('b').get('/members').expect(200);
+    expect(list.body.map((member: { email: string }) => member.email).sort()).toEqual(['both@test.local', 'owner-b@test.local']);
+  });
+
+  it('el administrador no crea dueños ni toca a los dueños', async () => {
+    const api = adminA.as('a');
+    await api.post('/members', { email: 'jefa@test.local', name: 'Jefa', password: 'clave-de-prueba', role: 'OWNER' }).expect(403);
+    await api.patch(`/members/${sellerA.user.id}`, { role: 'OWNER' }).expect(403);
+    await api.patch(`/members/${ownerA.user.id}`, { role: 'SELLER' }).expect(403);
+    await api.delete(`/members/${ownerA.user.id}`).expect(403);
+    await api.patch(`/members/${adminA.user.id}`, { role: 'SELLER' }).expect(400);
+    // Sí puede manejar vendedores.
+    await api.patch(`/members/${sellerA.user.id}`, { role: 'ADMIN' }).expect(200);
+    await api.patch(`/members/${sellerA.user.id}`, { role: 'SELLER' }).expect(200);
+  });
+
+  it('nadie se saca a sí mismo, así que siempre queda un dueño', async () => {
+    await ownerA.as('a').delete(`/members/${ownerA.user.id}`).expect(400);
+    await ownerA.as('a').patch(`/members/${ownerA.user.id}`, { role: 'ADMIN' }).expect(400);
+  });
+
+  it('sacar a alguien le corta el acceso en el momento, aunque tenga la sesión abierta', async () => {
+    await sellerA.as('a').get('/products').expect(200);
+    await ownerA.as('a').delete(`/members/${sellerA.user.id}`).expect(204);
+    await sellerA.as('a').get('/products').expect(403);
+    // Lo que registró se conserva.
+    expect(await prisma.sale.count({ where: { userId: sellerA.user.id } })).toBe(1);
+  });
+});

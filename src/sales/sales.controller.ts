@@ -30,10 +30,10 @@ import {
   Min,
   ValidateNested,
 } from 'class-validator';
-import { BusinessId } from '../common/business.js';
+import { BusinessId, MinRole } from '../common/business.js';
 import { CurrentUser, type AuthUser } from '../common/decorators.js';
 import { paginated, PaginationDto } from '../common/pagination.dto.js';
-import { Delivery, MovementType, PaymentMethod, Prisma, SaleStatus } from '../generated/prisma/client.js';
+import { Delivery, MovementType, PaymentMethod, Prisma, SaleStatus, Role } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
 import { StockService } from '../stock/stock.service.js';
 
@@ -531,26 +531,31 @@ export class SalesService {
 export class SalesController {
   constructor(private readonly sales: SalesService) {}
 
+  @MinRole(Role.SELLER)
   @Get()
   list(@BusinessId() businessId: string, @Query() q: SalesQueryDto) {
     return this.sales.list(businessId, q);
   }
 
+  @MinRole(Role.SELLER)
   @Get('pending')
   pending(@BusinessId() businessId: string) {
     return this.sales.pending(businessId);
   }
 
+  @MinRole(Role.SELLER)
   @Get(':id')
   get(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string) {
     return this.sales.get(businessId, id);
   }
 
+  @MinRole(Role.SELLER)
   @Post()
   create(@BusinessId() businessId: string, @Body() dto: CreateSaleDto, @CurrentUser() user: AuthUser) {
     return this.sales.create(businessId, dto, user.id);
   }
 
+  @MinRole(Role.SELLER)
   @HttpCode(200)
   @Post(':id/payments')
   addPayment(
@@ -562,6 +567,7 @@ export class SalesController {
     return this.sales.addPayment(businessId, id, dto, user.id);
   }
 
+  @MinRole(Role.SELLER)
   @HttpCode(200)
   @Post(':id/items')
   addItems(
@@ -573,6 +579,7 @@ export class SalesController {
     return this.sales.addItems(businessId, id, dto, user.id);
   }
 
+  @MinRole(Role.SELLER)
   @HttpCode(200)
   @Post(':id/deliver')
   deliver(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string) {

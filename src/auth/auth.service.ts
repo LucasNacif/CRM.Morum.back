@@ -18,16 +18,26 @@ export class AuthService {
       throw new UnauthorizedException('Email o contraseña incorrectos');
     }
     const accessToken = await this.jwt.signAsync({ sub: user.id, email: user.email });
-    return { accessToken, user: { id: user.id, email: user.email, name: user.name } };
+    return { accessToken, user: await this.me(user.id) };
   }
 
+  /** El usuario con los emprendimientos a los que tiene acceso y su rol en cada uno. */
   async me(userId: string) {
     const user = await this.prisma.user.findUnique({
       where: { id: userId },
-      select: { id: true, email: true, name: true },
+      select: {
+        id: true,
+        email: true,
+        name: true,
+        memberships: {
+          select: { role: true, business: { select: { id: true, name: true } } },
+          orderBy: [{ business: { createdAt: 'asc' } }, { business: { name: 'asc' } }],
+        },
+      },
     });
     if (!user) throw new UnauthorizedException();
-    return user;
+    const { memberships, ...data } = user;
+    return { ...data, businesses: memberships.map(({ role, business }) => ({ ...business, role })) };
   }
 
   async changePassword(userId: string, dto: ChangePasswordDto) {

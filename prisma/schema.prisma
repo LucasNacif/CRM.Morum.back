@@ -36,7 +36,17 @@ enum Delivery {
   RESERVED
 }
 
-/// Cada emprendimiento (Morum, Clarus). Sus datos están totalmente separados.
+/// Qué puede hacer un usuario dentro de un emprendimiento. El orden importa: cada rol incluye al anterior.
+enum Role {
+  // Vende y cobra. No ve costos ni ganancias, no anula ventas ni cambia productos o precios.
+  SELLER
+  // Todo lo del negocio, salvo tocar a los dueños.
+  ADMIN
+  // Todo, incluido sumar o sacar a otros dueños.
+  OWNER
+}
+
+/// Cada emprendimiento. Sus datos están totalmente separados.
 model Business {
   id                 String   @id
   name               String
@@ -45,6 +55,7 @@ model Business {
   lastPurchaseNumber Int      @default(0)
   createdAt          DateTime @default(now())
 
+  members    Membership[]
   settings   Settings?
   categories Category[]
   products   Product[]
@@ -60,10 +71,26 @@ model User {
   isActive     Boolean  @default(true)
   createdAt    DateTime @default(now())
 
-  movements StockMovement[]
-  sales     Sale[]
-  payments  Payment[]
-  purchases Purchase[]
+  memberships Membership[]
+  movements   StockMovement[]
+  sales       Sale[]
+  payments    Payment[]
+  purchases   Purchase[]
+}
+
+/// Un usuario puede estar en varios emprendimientos y cada emprendimiento puede tener varios usuarios.
+/// Sin membresía no se ve nada del negocio.
+model Membership {
+  role      Role
+  createdAt DateTime @default(now())
+
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  businessId String
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@id([userId, businessId])
+  @@index([businessId])
 }
 
 model Settings {

@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Patch } from '@nestjs/common';
 import { IsInt, IsNumber, IsOptional, Max, Min } from 'class-validator';
-import { BusinessId } from '../common/business.js';
+import { BusinessId, MinRole } from '../common/business.js';
+import { Role } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 export class UpdateSettingsDto {
@@ -31,6 +32,7 @@ export class UpdateSettingsDto {
 export class SettingsController {
   constructor(private readonly prisma: PrismaService) {}
 
+  @MinRole(Role.SELLER)
   @Get()
   get(@BusinessId() businessId: string) {
     return this.prisma.settings.upsert({ where: { businessId }, update: {}, create: { businessId } });

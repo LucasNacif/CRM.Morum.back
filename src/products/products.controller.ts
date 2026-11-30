@@ -11,7 +11,8 @@ import {
   Post,
   Query,
 } from '@nestjs/common';
-import { BusinessId } from '../common/business.js';
+import { BusinessId, MinRole } from '../common/business.js';
+import { Role } from '../generated/prisma/client.js';
 import { CurrentUser, type AuthUser } from '../common/decorators.js';
 import {
   BulkPricesDto,
@@ -29,6 +30,7 @@ import { ProductsService } from './products.service.js';
 export class ProductsController {
   constructor(private readonly products: ProductsService) {}
 
+  @MinRole(Role.SELLER)
   @Get()
   list(@BusinessId() businessId: string, @Query() q: ProductsQueryDto) {
     return this.products.list(businessId, q);
@@ -40,6 +42,7 @@ export class ProductsController {
     return this.products.bulkPrices(businessId, dto);
   }
 
+  @MinRole(Role.SELLER)
   @Get(':id')
   get(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string) {
     return this.products.get(businessId, id);
@@ -81,20 +84,23 @@ export class ProductsController {
 export class VariantsController {
   constructor(private readonly products: ProductsService) {}
 
+  @MinRole(Role.SELLER)
   @Get()
   list(@BusinessId() businessId: string, @Query() q: VariantsQueryDto) {
     return this.products.listVariants(businessId, q);
   }
 
+  @MinRole(Role.SELLER)
   @Get('catalog')
   catalog(@BusinessId() businessId: string) {
     return this.products.catalog(businessId);
   }
 
+  @MinRole(Role.SELLER)
   @Get('lookup')
-  lookup(@BusinessId() businessId: string, @Query('code') code?: string) {
+  lookup(@BusinessId() businessId: string, @CurrentUser() user: AuthUser, @Query('code') code?: string) {
     if (!code?.trim()) throw new BadRequestException('Falta el código a buscar');
-    return this.products.lookup(businessId, code);
+    return this.products.lookup(businessId, user.id, code);
   }
 
   @Patch(':id')

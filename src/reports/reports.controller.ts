@@ -1,8 +1,8 @@
 import { Controller, Get, Injectable, Query } from '@nestjs/common';
 import { Type } from 'class-transformer';
 import { IsInt, IsOptional, Max, Min } from 'class-validator';
-import { BusinessId } from '../common/business.js';
-import { Prisma, SaleStatus } from '../generated/prisma/client.js';
+import { BusinessId, MinRole } from '../common/business.js';
+import { Prisma, SaleStatus, Role } from '../generated/prisma/client.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 
 const DAY = 24 * 60 * 60 * 1000;
@@ -131,6 +131,8 @@ export class ReportsService {
 export class ReportsController {
   constructor(private readonly reports: ReportsService) {}
 
+  // El vendedor lo ve sin costos ni ganancias (HideCostsInterceptor).
+  @MinRole(Role.SELLER)
   @Get('dashboard')
   dashboard(@BusinessId() businessId: string, @Query() q: ReportQueryDto) {
     return this.reports.dashboard(businessId, q.tzOffset);
