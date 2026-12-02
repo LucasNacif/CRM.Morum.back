@@ -1,0 +1,50 @@
+# Backup diario de la base de producción (Neon) en un bucket privado de R2. Ver "Backups" en el README.
+name: Backup de la base
+
+on:
+  schedule:
+    # 4 de la mañana en Argentina (07:00 UTC), cuando nadie usa la app.
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+
+concurrency: backup
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Copia de la base
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+        run: |
+          # Misma versión mayor que Neon: un pg_dump más viejo se niega a copiar.
+          docker run --rm -e DATABASE_URL -v "$PWD:/backup" postgres:18-alpine \
+            sh -c 'pg_dump "$DATABASE_URL" -Fc --no-owner --no-privileges -f /backup/backup.dump'
+          # Un backup que no se puede leer, o sin las tablas, no sirve: la tarea falla y llega el aviso por mail.
+          tables=$(docker run --rm -v "$PWD:/backup" postgres:18-alpine pg_restore -l /backup/backup.dump | grep -c 'TABLE DATA')
+          echo "Tablas con datos: $tables"
+          test "$tables" -ge 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Subir a R2
+        env:
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_BACKUP_ACCESS_KEY_ID: ${{ secrets.R2_BACKUP_ACCESS_KEY_ID }}
+          R2_BACKUP_SECRET_ACCESS_KEY: ${{ secrets.R2_BACKUP_SECRET_ACCESS_KEY }}
+          R2_BACKUP_BUCKET: ${{ secrets.R2_BACKUP_BUCKET }}
+          BACKUP_KEEP_DAYS: 30
+        run: |
+          # Solo hace falta el cliente de S3: instalar todo el proyecto tardaría bastante más. El script se copia
+          # al lado de esa instalación porque los módulos de Node buscan sus dependencias junto al archivo.
+          mkdir -p /tmp/s3 && npm install --prefix /tmp/s3 --no-save --silent @aws-sdk/client-s3@3
+          cp scripts/backup-upload.mjs /tmp/s3/
+          node /tmp/s3/backup-upload.mjs "$PWD/backup.dump"

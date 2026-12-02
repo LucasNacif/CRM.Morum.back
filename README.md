@@ -63,3 +63,28 @@ Todas las rutas llevan el prefijo `/api`.
 
 El plan gratuito de Render duerme el servicio tras 15 minutos sin uso; el primer pedido tarda
 unos 40 segundos en despertarlo. Los datos no se pierden: viven en Neon.
+
+## Backups
+
+Todas las noches a las 4 (hora de Argentina), la tarea de GitHub `.github/workflows/backup.yml` copia la base de
+Neon con `pg_dump`, verifica que el archivo se pueda leer y lo sube a un **bucket privado de R2**
+(`neon/<fecha>.dump`). Se conservan los últimos 30 días. Si falla, GitHub avisa por mail.
+
+**Configuración, una sola vez:**
+
+1. En Cloudflare → R2, crear un bucket **privado** para backups (por ejemplo, `morum-backups`). No usar el de las
+   fotos: ese es público.
+2. En R2 → *Manage API tokens*, crear un token con permiso *Object Read & Write* solo sobre ese bucket.
+3. En GitHub → este repo → *Settings → Secrets and variables → Actions*, cargar:
+   - `NEON_DATABASE_URL`: la conexión directa de Neon (sin `-pooler`).
+   - `R2_ACCOUNT_ID`: el id de la cuenta de Cloudflare.
+   - `R2_BACKUP_ACCESS_KEY_ID` y `R2_BACKUP_SECRET_ACCESS_KEY`: los del token del paso 2.
+   - `R2_BACKUP_BUCKET`: el nombre del bucket.
+4. Probarla desde *Actions → Backup de la base → Run workflow*.
+
+**Restaurar:** bajar el `.dump` desde Cloudflare (R2 → bucket → `neon/`) y cargarlo en la base local con
+`pnpm db:restore <archivo.dump> [nombre-de-la-base]` (por defecto `morum_restore`). El script solo escribe en la
+Postgres local de Docker. Para volver a cargarlo en Neon hace falta `pg_restore` contra la conexión de Neon, a mano y
+sabiendo que reemplaza los datos.
+
+Si Neon pasa a otra versión mayor de Postgres, hay que cambiar `postgres:18-alpine` en la tarea y en el script.
