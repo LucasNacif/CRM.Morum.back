@@ -88,3 +88,24 @@ Postgres local de Docker. Para volver a cargarlo en Neon hace falta `pg_restore`
 sabiendo que reemplaza los datos.
 
 Si Neon pasa a otra versión mayor de Postgres, hay que cambiar `postgres:18-alpine` en la tarea y en el script.
+
+## Límites
+
+Todos los días a las 4:30 (hora de Argentina), la tarea `.github/workflows/limits.yml` corre
+`scripts/check-limits.mjs`, que lee cuánto se usó de los planes gratis:
+
+- **Neon:** espacio, cómputo y transferencia del mes, de cada proyecto.
+- **Cloudflare:** pedidos a Workers del día anterior, espacio de R2, y operaciones de clase A y B del mes.
+
+Si algo pasa del 70 %, la tarea falla y GitHub avisa por mail. La tabla con todos los números queda en el resumen
+de cada ejecución. Render no está en la lista porque avisa solo por mail. Además, producción está sola en su
+workspace, así que no llega a las 750 horas del mes. El script solo lee: no cambia nada en ningún servicio.
+
+**Configuración, una sola vez,** en GitHub → *Settings → Secrets and variables → Actions*:
+
+- `NEON_API_KEY`: Neon → Account settings → API keys.
+- `CLOUDFLARE_API_TOKEN`: Cloudflare → My Profile → API Tokens, con permiso *Account Analytics: Read*.
+- `CLOUDFLARE_ACCOUNT_ID`: el id de la cuenta.
+
+Para probarla: *Actions → Límites de los planes gratis → Run workflow*. Si los límites del plan gratis cambian, se
+actualizan en `LIMITS`, dentro del script.

@@ -1,0 +1,32 @@
+# Revisa cada día cuánto se usó de los planes gratis de Neon y Cloudflare. Si algo pasa del 70 % la tarea falla y
+# GitHub manda el aviso por mail. El detalle queda en el resumen de cada ejecución. Ver "Límites" en el README.
+name: Límites de los planes gratis
+
+on:
+  schedule:
+    # Media hora después del backup (07:00 UTC), para que el espacio de R2 ya incluya el de esa noche.
+    - cron: '30 7 * * *'
+  workflow_dispatch:
+
+concurrency: limits
+
+permissions:
+  contents: read
+
+jobs:
+  limits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Revisar uso
+        env:
+          NEON_API_KEY: ${{ secrets.NEON_API_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          LIMITS_ALERT_PERCENT: 70
+        # Sin dependencias: usa el fetch de Node.
+        run: node scripts/check-limits.mjs
