@@ -8,6 +8,7 @@ import { JwtAuthGuard } from './auth/jwt-auth.guard.js';
 import { BusinessGuard } from './common/business.js';
 import { HideCostsInterceptor } from './common/hide-costs.interceptor.js';
 import { CategoriesController } from './categories/categories.controller.js';
+import { ColorsController } from './colors/colors.controller.js';
 import { LabelsController, LabelsService } from './labels/labels.controller.js';
 import { MembersController, MembersService } from './members/members.controller.js';
 import { PrismaModule } from './prisma/prisma.module.js';
@@ -32,6 +33,7 @@ import { StockModule } from './stock/stock.module.js';
   controllers: [
     AppController,
     CategoriesController,
+    ColorsController,
     ProductsController,
     VariantsController,
     ProductImagesController,
