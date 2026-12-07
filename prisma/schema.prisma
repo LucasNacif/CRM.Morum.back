@@ -105,16 +105,25 @@ model Settings {
   updatedAt     DateTime @updatedAt
 }
 
+/// Categorías en dos niveles: una categoría (`parentId` nulo) y sus subcategorías. El producto apunta a la más
+/// específica que tenga. Más de dos niveles no se permiten: la api lo controla.
 model Category {
   id        String   @id @default(uuid())
   name      String
   createdAt DateTime @default(now())
 
   businessId String
-  business   Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  business   Business   @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  // Al borrar una categoría se borran sus subcategorías; sus productos quedan sin categoría.
+  parentId   String?
+  parent     Category?  @relation("Subcategories", fields: [parentId], references: [id], onDelete: Cascade)
+  children   Category[] @relation("Subcategories")
   products   Product[]
 
-  @@unique([businessId, name])
+  // El mismo nombre puede repetirse en categorías distintas ("Básicas" en Remeras y en Musculosas). La migración
+  // agrega NULLS NOT DISTINCT para que tampoco se repitan dos categorías principales con el mismo nombre.
+  @@unique([businessId, parentId, name])
+  @@index([parentId])
 }
 
 model Product {

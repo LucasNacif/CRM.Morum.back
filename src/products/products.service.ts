@@ -1,4 +1,9 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { paginated } from '../common/pagination.dto.js';
 import { roundPrice } from '../common/pricing.js';
 import { MovementType, Prisma } from '../generated/prisma/client.js';
@@ -16,10 +21,16 @@ import {
 } from './products.dto.js';
 
 const productInclude = {
-  category: true,
+  // Con su categoría principal, para mostrar "Bodies › Manga larga".
+  category: { include: { parent: true } },
   variants: { orderBy: [{ color: 'asc' }, { size: 'asc' }] },
   images: { orderBy: [{ position: 'asc' }, { createdAt: 'asc' }] },
 } satisfies Prisma.ProductInclude;
+
+/** Los productos de una categoría, incluidos los de sus subcategorías. */
+const inCategory = (categoryId: string): Prisma.ProductWhereInput => ({
+  OR: [{ categoryId }, { category: { parentId: categoryId } }],
+});
 
 const variantInclude = {
   product: { select: { id: true, name: true, brand: true, isActive: true } },
@@ -35,24 +46,39 @@ export class ProductsService {
 
   /** Agrega a cada foto sus URLs públicas. */
   private present<T extends { images: { key: string }[] }>(product: T) {
-    return { ...product, images: product.images.map((image) => this.images.present(image)) };
+    return {
+      ...product,
+      images: product.images.map((image) => this.images.present(image)),
+    };
   }
 
   async list(businessId: string, q: ProductsQueryDto) {
+    const status = q.status ?? (q.includeInactive ? 'all' : 'active');
     const where: Prisma.ProductWhereInput = {
       businessId,
-      categoryId: q.categoryId,
-      isActive: q.includeInactive ? undefined : true,
-      variants: q.purchaseId ? { some: { purchaseItems: { some: { purchaseId: q.purchaseId } } } } : undefined,
+      isActive: status === 'all' ? undefined : status === 'active',
+      variants: q.purchaseId
+        ? { some: { purchaseItems: { some: { purchaseId: q.purchaseId } } } }
+        : undefined,
       images: q.withoutImages ? { none: {} } : undefined,
+      AND: [],
     };
+    const and = where.AND as Prisma.ProductWhereInput[];
+    if (q.categoryId) and.push(inCategory(q.categoryId));
     if (q.search) {
       const contains = { contains: q.search, mode: 'insensitive' } as const;
-      where.OR = [
-        { name: contains },
-        { brand: contains },
-        { variants: { some: { OR: [{ color: contains }, { barcode: q.search }] } } },
-      ];
+      and.push({
+        OR: [
+          { name: contains },
+          { brand: contains },
+          { category: { name: contains } },
+          {
+            variants: {
+              some: { OR: [{ color: contains }, { barcode: q.search }] },
+            },
+          },
+        ],
+      });
     }
     const [items, total] = await Promise.all([
       this.prisma.product.findMany({
@@ -72,7 +98,10 @@ export class ProductsService {
   }
 
   async get(businessId: string, id: string) {
-    const product = await this.prisma.product.findFirst({ where: { id, businessId }, include: productInclude });
+    const product = await this.prisma.product.findFirst({
+      where: { id, businessId },
+      include: productInclude,
+    });
     if (!product) throw new NotFoundException('No se encontró el producto');
     return this.present(product);
   }
@@ -81,9 +110,16 @@ export class ProductsService {
     const { variants = [], ...data } = dto;
     await this.assertCategory(businessId, data.categoryId);
     return this.prisma.$transaction(async (tx) => {
-      const product = await tx.product.create({ data: { ...data, businessId } });
+      const product = await tx.product.create({
+        data: { ...data, businessId },
+      });
       await this.createVariants(tx, product, variants, userId);
-      return this.present(await tx.product.findUniqueOrThrow({ where: { id: product.id }, include: productInclude }));
+      return this.present(
+        await tx.product.findUniqueOrThrow({
+          where: { id: product.id },
+          include: productInclude,
+        }),
+      );
     });
   }
 
@@ -101,15 +137,41 @@ export class ProductsService {
   }
 
   async update(businessId: string, id: string, dto: UpdateProductDto) {
-    await this.get(businessId, id);
+    const current = await this.get(businessId, id);
     await this.assertCategory(businessId, dto.categoryId);
-    return this.present(await this.prisma.product.update({ where: { id }, data: dto, include: productInclude }));
+    // Al reactivar un producto que se dio de baja entero (también sus variantes), vuelven todas sus variantes.
+    // Si solo se había desactivado el producto, las variantes quedan como estaban.
+    const reactivateVariants =
+      dto.isActive === true &&
+      !current.isActive &&
+      current.variants.every((variant) => !variant.isActive);
+    const [product] = await this.prisma.$transaction([
+      this.prisma.product.update({
+        where: { id },
+        data: dto,
+        include: productInclude,
+      }),
+      ...(reactivateVariants
+        ? [
+            this.prisma.variant.updateMany({
+              where: { productId: id },
+              data: { isActive: true },
+            }),
+          ]
+        : []),
+    ]);
+    return reactivateVariants
+      ? this.get(businessId, id)
+      : this.present(product);
   }
 
   /** Un mismo precio para todas las variantes del producto. */
   async setPrice(businessId: string, id: string, price: number) {
     await this.get(businessId, id);
-    await this.prisma.variant.updateMany({ where: { productId: id }, data: { price } });
+    await this.prisma.variant.updateMany({
+      where: { productId: id },
+      data: { price },
+    });
     return this.get(businessId, id);
   }
 
@@ -119,21 +181,37 @@ export class ProductsService {
    */
   async remove(businessId: string, id: string) {
     await this.get(businessId, id);
-    const used = await this.prisma.stockMovement.count({ where: { variant: { productId: id } } });
+    const used = await this.prisma.stockMovement.count({
+      where: { variant: { productId: id } },
+    });
     if (used > 0) {
       await this.prisma.$transaction([
-        this.prisma.variant.updateMany({ where: { productId: id }, data: { isActive: false } }),
-        this.prisma.product.update({ where: { id }, data: { isActive: false, isPublished: false } }),
+        this.prisma.variant.updateMany({
+          where: { productId: id },
+          data: { isActive: false },
+        }),
+        this.prisma.product.update({
+          where: { id },
+          data: { isActive: false, isPublished: false },
+        }),
       ]);
       return { deleted: false, deactivated: true };
     }
-    const images = await this.prisma.productImage.findMany({ where: { productId: id }, select: { key: true } });
+    const images = await this.prisma.productImage.findMany({
+      where: { productId: id },
+      select: { key: true },
+    });
     await this.prisma.product.delete({ where: { id } });
     await this.images.removeFiles(images.map((image) => image.key));
     return { deleted: true, deactivated: false };
   }
 
-  async addVariant(businessId: string, productId: string, dto: CreateVariantDto, userId: string) {
+  async addVariant(
+    businessId: string,
+    productId: string,
+    dto: CreateVariantDto,
+    userId: string,
+  ) {
     const product = await this.get(businessId, productId);
     return this.prisma.$transaction(async (tx) => {
       const [variant] = await this.createVariants(tx, product, [dto], userId);
@@ -148,9 +226,14 @@ export class ProductsService {
 
   async removeVariant(businessId: string, id: string) {
     await this.getVariant(businessId, id);
-    const used = await this.prisma.stockMovement.count({ where: { variantId: id } });
+    const used = await this.prisma.stockMovement.count({
+      where: { variantId: id },
+    });
     if (used > 0) {
-      await this.prisma.variant.update({ where: { id }, data: { isActive: false } });
+      await this.prisma.variant.update({
+        where: { id },
+        data: { isActive: false },
+      });
       return { deleted: false, deactivated: true };
     }
     await this.prisma.variant.delete({ where: { id } });
@@ -158,7 +241,10 @@ export class ProductsService {
   }
 
   async getVariant(businessId: string, id: string) {
-    const variant = await this.prisma.variant.findFirst({ where: { id, product: { businessId } }, include: variantInclude });
+    const variant = await this.prisma.variant.findFirst({
+      where: { id, product: { businessId } },
+      include: variantInclude,
+    });
     if (!variant) throw new NotFoundException('No se encontró la prenda');
     return variant;
   }
@@ -179,12 +265,20 @@ export class ProductsService {
             name: true,
             brand: true,
             isActive: true,
-            business: { select: { id: true, name: true, members: { where: { userId }, select: { role: true } } } },
+            business: {
+              select: {
+                id: true,
+                name: true,
+                members: { where: { userId }, select: { role: true } },
+              },
+            },
           },
         },
       },
     });
-    const notFound = new NotFoundException(`No hay ninguna prenda con el código ${value}`);
+    const notFound = new NotFoundException(
+      `No hay ninguna prenda con el código ${value}`,
+    );
     if (!variant) throw notFound;
     const { business, ...product } = variant.product;
     if (business.id !== businessId) {
@@ -215,14 +309,22 @@ export class ProductsService {
         stock: true,
         minStock: true,
         isActive: true,
-        product: { select: { id: true, name: true, brand: true, isActive: true } },
+        product: {
+          select: { id: true, name: true, brand: true, isActive: true },
+        },
       },
-      orderBy: [{ product: { name: 'asc' } }, { color: 'asc' }, { size: 'asc' }],
+      orderBy: [
+        { product: { name: 'asc' } },
+        { color: 'asc' },
+        { size: 'asc' },
+      ],
     });
   }
 
   async listVariants(businessId: string, q: VariantsQueryDto) {
-    const conditions: Prisma.Sql[] = [Prisma.sql`p."businessId" = ${businessId} AND v."isActive" AND p."isActive"`];
+    const conditions: Prisma.Sql[] = [
+      Prisma.sql`p."businessId" = ${businessId} AND v."isActive" AND p."isActive"`,
+    ];
     if (q.search) {
       const like = `%${q.search}%`;
       conditions.push(
@@ -260,21 +362,47 @@ export class ProductsService {
   async bulkPrices(businessId: string, dto: BulkPricesDto) {
     await this.assertCategory(businessId, dto.categoryId);
     const variants = await this.prisma.variant.findMany({
-      where: { isActive: true, product: { businessId, isActive: true, categoryId: dto.categoryId } },
+      where: {
+        isActive: true,
+        product: {
+          businessId,
+          isActive: true,
+          ...(dto.categoryId && inCategory(dto.categoryId)),
+        },
+      },
       include: { product: { select: { name: true } } },
-      orderBy: [{ product: { name: 'asc' } }, { color: 'asc' }, { size: 'asc' }],
+      orderBy: [
+        { product: { name: 'asc' } },
+        { color: 'asc' },
+        { size: 'asc' },
+      ],
     });
     const changes = variants
       .map((variant) => {
         const oldPrice = variant.price.toNumber();
-        const newPrice = roundPrice(oldPrice * (1 + dto.percent / 100), dto.roundTo ?? 0);
-        return { id: variant.id, name: variant.product.name, color: variant.color, size: variant.size, oldPrice, newPrice };
+        const newPrice = roundPrice(
+          oldPrice * (1 + dto.percent / 100),
+          dto.roundTo ?? 0,
+        );
+        return {
+          id: variant.id,
+          name: variant.product.name,
+          color: variant.color,
+          size: variant.size,
+          oldPrice,
+          newPrice,
+        };
       })
       .filter((change) => change.newPrice !== change.oldPrice);
 
     if (dto.apply) {
       await this.prisma.$transaction(
-        changes.map((change) => this.prisma.variant.update({ where: { id: change.id }, data: { price: change.newPrice } })),
+        changes.map((change) =>
+          this.prisma.variant.update({
+            where: { id: change.id },
+            data: { price: change.newPrice },
+          }),
+        ),
       );
     }
     return { applied: dto.apply === true, count: changes.length, changes };
@@ -282,7 +410,10 @@ export class ProductsService {
 
   private async assertCategory(businessId: string, categoryId?: string | null) {
     if (!categoryId) return;
-    const category = await this.prisma.category.findFirst({ where: { id: categoryId, businessId }, select: { id: true } });
+    const category = await this.prisma.category.findFirst({
+      where: { id: categoryId, businessId },
+      select: { id: true },
+    });
     if (!category) throw new BadRequestException('La categoría no existe');
   }
 
@@ -322,7 +453,13 @@ export class ProductsService {
         Prisma.sql`SELECT nextval('barcode_seq') AS value`,
       );
       const barcode = value.toString();
-      if (!(await tx.variant.findUnique({ where: { barcode }, select: { id: true } }))) return barcode;
+      if (
+        !(await tx.variant.findUnique({
+          where: { barcode },
+          select: { id: true },
+        }))
+      )
+        return barcode;
     }
   }
 }

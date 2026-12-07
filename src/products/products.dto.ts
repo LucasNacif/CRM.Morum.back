@@ -3,6 +3,7 @@ import {
   ArrayMaxSize,
   IsArray,
   IsBoolean,
+  IsIn,
   IsInt,
   IsNumber,
   IsOptional,
@@ -17,15 +18,20 @@ import {
 } from 'class-validator';
 import { PaginationDto } from '../common/pagination.dto.js';
 
-const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
+const trim = ({ value }: { value: unknown }) =>
+  typeof value === 'string' ? value.trim() : value;
 // Los formularios mandan '' cuando el campo queda vacío: se trata como "no enviado".
 const emptyToUndefined = ({ value }: { value: unknown }) =>
-  typeof value === 'string' && value.trim() === '' ? undefined : trim({ value });
-const toBoolean = ({ value }: { value: unknown }) => value === true || value === 'true';
+  typeof value === 'string' && value.trim() === ''
+    ? undefined
+    : trim({ value });
+const toBoolean = ({ value }: { value: unknown }) =>
+  value === true || value === 'true';
 
 // Solo dígitos: es lo que cualquier lector lee sin configurarlo, y cubre los códigos de fábrica (EAN/UPC).
 const BARCODE_PATTERN = /^\d{4,20}$/;
-const BARCODE_MESSAGE = 'Código de barras inválido. Solo números (4 a 20 dígitos)';
+const BARCODE_MESSAGE =
+  'Código de barras inválido. Solo números (4 a 20 dígitos)';
 
 export class CreateVariantDto {
   @Transform(trim)
@@ -182,10 +188,16 @@ export class ProductsQueryDto extends PaginationDto {
   @IsUUID()
   categoryId?: string;
 
+  /** Con los desactivados también. Lo reemplaza `status`, pero se sigue aceptando. */
   @IsOptional()
   @Transform(toBoolean)
   @IsBoolean()
   includeInactive?: boolean;
+
+  /** Activos (el valor por defecto), solo los desactivados o todos. */
+  @IsOptional()
+  @IsIn(['active', 'inactive', 'all'])
+  status?: 'active' | 'inactive' | 'all';
 
   /** Solo los productos que entraron en esta compra. */
   @IsOptional()

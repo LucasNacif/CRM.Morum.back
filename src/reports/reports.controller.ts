@@ -134,7 +134,7 @@ export class ReportsService {
             revenue: number;
           }[]
         >(Prisma.sql`
-        SELECT c."id" AS "categoryId", c."name",
+        SELECT COALESCE(pc."id", c."id") AS "categoryId", COALESCE(pc."name", c."name") AS "name",
                SUM(i."quantity")::int AS "units",
                SUM(i."quantity" * i."unitPrice")::float8 AS "revenue"
         FROM "SaleItem" i
@@ -142,9 +142,11 @@ export class ReportsService {
         JOIN "Variant" v ON v."id" = i."variantId"
         JOIN "Product" p ON p."id" = v."productId"
         LEFT JOIN "Category" c ON c."id" = p."categoryId"
+        -- Lo de una subcategoría suma a su categoría principal: "Bodies" junta manga larga, corta, etc.
+        LEFT JOIN "Category" pc ON pc."id" = c."parentId"
         WHERE s."businessId" = ${businessId} AND s."status" = 'COMPLETED'
           AND s."date" >= ${current.start} AND s."date" < ${current.end}
-        GROUP BY c."id", c."name" ORDER BY "revenue" DESC`),
+        GROUP BY 1, 2 ORDER BY "revenue" DESC`),
       ]);
 
     return {

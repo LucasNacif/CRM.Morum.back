@@ -44,28 +44,46 @@ export class ProductsController {
 
   @MinRole(Role.SELLER)
   @Get(':id')
-  get(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string) {
+  get(
+    @BusinessId() businessId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
     return this.products.get(businessId, id);
   }
 
   @Post()
-  create(@BusinessId() businessId: string, @Body() dto: CreateProductDto, @CurrentUser() user: AuthUser) {
+  create(
+    @BusinessId() businessId: string,
+    @Body() dto: CreateProductDto,
+    @CurrentUser() user: AuthUser,
+  ) {
     return this.products.create(businessId, dto, user.id);
   }
 
   @Patch(':id')
-  update(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateProductDto) {
+  update(
+    @BusinessId() businessId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateProductDto,
+  ) {
     return this.products.update(businessId, id, dto);
   }
 
   @HttpCode(200)
   @Post(':id/price')
-  setPrice(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: SetPriceDto) {
+  setPrice(
+    @BusinessId() businessId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: SetPriceDto,
+  ) {
     return this.products.setPrice(businessId, id, dto.price);
   }
 
   @Delete(':id')
-  remove(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string) {
+  remove(
+    @BusinessId() businessId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
     return this.products.remove(businessId, id);
   }
 
@@ -98,18 +116,30 @@ export class VariantsController {
 
   @MinRole(Role.SELLER)
   @Get('lookup')
-  lookup(@BusinessId() businessId: string, @CurrentUser() user: AuthUser, @Query('code') code?: string) {
-    if (!code?.trim()) throw new BadRequestException('Falta el código a buscar');
+  lookup(
+    @BusinessId() businessId: string,
+    @CurrentUser() user: AuthUser,
+    @Query('code') code?: string,
+  ) {
+    if (!code?.trim())
+      throw new BadRequestException('Falta el código a buscar');
     return this.products.lookup(businessId, user.id, code);
   }
 
   @Patch(':id')
-  update(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateVariantDto) {
+  update(
+    @BusinessId() businessId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Body() dto: UpdateVariantDto,
+  ) {
     return this.products.updateVariant(businessId, id, dto);
   }
 
   @Delete(':id')
-  remove(@BusinessId() businessId: string, @Param('id', ParseUUIDPipe) id: string) {
+  remove(
+    @BusinessId() businessId: string,
+    @Param('id', ParseUUIDPipe) id: string,
+  ) {
     return this.products.removeVariant(businessId, id);
   }
 }

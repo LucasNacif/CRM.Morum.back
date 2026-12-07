@@ -588,3 +588,234 @@ describe('reporte de ventas', () => {
     await api.get('/reports/sales?from=hoy&to=2026-03-01').expect(400);
   });
 });
+
+describe('subcategorías', () => {
+  it('una subcategoría agrupa sus productos dentro de la categoría principal', async () => {
+    const api = ownerA.as('a');
+    const bodies = await api
+      .post('/categories', { name: 'Bodies' })
+      .expect(201);
+    const mangaLarga = await api
+      .post('/categories', { name: 'Manga larga', parentId: bodies.body.id })
+      .expect(201);
+    expect(mangaLarga.body.parentId).toBe(bodies.body.id);
+
+    const product = await api
+      .post('/products', {
+        name: 'Helena',
+        categoryId: mangaLarga.body.id,
+        variants: [
+          {
+            size: 'Único',
+            color: 'Negro',
+            cost: 50,
+            price: 120,
+            initialStock: 3,
+          },
+        ],
+      })
+      .expect(201);
+    const detail = await api.get(`/products/${product.body.id}`).expect(200);
+    expect(detail.body.category.name).toBe('Manga larga');
+    expect(detail.body.category.parent.name).toBe('Bodies');
+
+    // Filtrar por la principal trae también lo de sus subcategorías.
+    const byParent = await api
+      .get(`/products?categoryId=${bodies.body.id}`)
+      .expect(200);
+    expect(
+      byParent.body.items.map((item: { id: string }) => item.id),
+    ).toContain(product.body.id);
+    // Buscar por el nombre de la subcategoría también lo encuentra.
+    const bySearch = await api.get('/products?search=manga larga').expect(200);
+    expect(
+      bySearch.body.items.map((item: { id: string }) => item.id),
+    ).toContain(product.body.id);
+
+    // En el reporte, lo vendido de la subcategoría suma a "Bodies".
+    await api
+      .post('/sales', {
+        items: [{ variantId: product.body.variants[0].id, quantity: 1 }],
+        payments: [{ amount: 120, method: 'CASH' }],
+      })
+      .expect(201);
+    const report = await api
+      .get(`/reports/sales?from=${today}&to=${today}&tzOffset=0`)
+      .expect(200);
+    const names = report.body.categories.map(
+      (row: { name: string | null }) => row.name,
+    );
+    expect(names).toContain('Bodies');
+    expect(names).not.toContain('Manga larga');
+  });
+
+  it('solo dos niveles, sin nombres repetidos en el mismo lugar y sin mezclar negocios', async () => {
+    const api = ownerA.as('a');
+    const tops = await api.post('/categories', { name: 'Tops' }).expect(201);
+    const encaje = await api
+      .post('/categories', { name: 'Encaje', parentId: tops.body.id })
+      .expect(201);
+    // No hay tercer nivel.
+    await api
+      .post('/categories', { name: 'Negro', parentId: encaje.body.id })
+      .expect(400);
+    // Una principal con subcategorías no pasa a ser subcategoría.
+    const otra = await api.post('/categories', { name: 'Otra' }).expect(201);
+    await api
+      .patch(`/categories/${tops.body.id}`, {
+        name: 'Tops',
+        parentId: otra.body.id,
+      })
+      .expect(400);
+    await api
+      .patch(`/categories/${otra.body.id}`, {
+        name: 'Otra',
+        parentId: otra.body.id,
+      })
+      .expect(400);
+    // Mismo nombre: no en el mismo lugar, sí en otra categoría.
+    await api
+      .post('/categories', { name: 'Encaje', parentId: tops.body.id })
+      .expect(409);
+    await api.post('/categories', { name: 'Tops' }).expect(409);
+    await api
+      .post('/categories', { name: 'Encaje', parentId: otra.body.id })
+      .expect(201);
+    // La categoría de otro negocio no sirve como padre.
+    await api
+      .post('/categories', { name: 'Ajena', parentId: b.categoryId })
+      .expect(404);
+    await ownerB
+      .as('b')
+      .post('/categories', { name: 'Ajena', parentId: tops.body.id })
+      .expect(404);
+  });
+
+  it('borrar una categoría borra sus subcategorías y sus productos quedan sin categoría', async () => {
+    const api = ownerA.as('a');
+    const shorts = await api
+      .post('/categories', { name: 'Shorts' })
+      .expect(201);
+    const jean = await api
+      .post('/categories', { name: 'Jean', parentId: shorts.body.id })
+      .expect(201);
+    const product = await api
+      .post('/products', {
+        name: 'Luna',
+        categoryId: jean.body.id,
+        variants: [{ size: 'M', color: 'Azul', cost: 10, price: 20 }],
+      })
+      .expect(201);
+    await api.delete(`/categories/${shorts.body.id}`).expect(204);
+    const list = await api.get('/categories').expect(200);
+    expect(
+      list.body.some(
+        (category: { id: string }) => category.id === jean.body.id,
+      ),
+    ).toBe(false);
+    const detail = await api.get(`/products/${product.body.id}`).expect(200);
+    expect(detail.body.category).toBeNull();
+  });
+
+  it('el vendedor ve las categorías pero no las crea', async () => {
+    // Vendedor propio: el de los otros tests ya no es miembro (lo saca el test de miembros).
+    await createUser(prisma, 'seller-cat@test.local', { a: 'SELLER' });
+    const seller = (await sessionFor(app, 'seller-cat@test.local')).as('a');
+    const list = await seller.get('/categories').expect(200);
+    const parent = list.body.find(
+      (category: { parentId: string | null }) => !category.parentId,
+    );
+    expect(parent).toBeDefined();
+    await seller
+      .post('/categories', { name: 'X', parentId: parent.id })
+      .expect(403);
+  });
+});
+
+describe('desactivar productos', () => {
+  it('un producto desactivado no aparece para vender ni comprar, pero se puede ver y reactivar', async () => {
+    const api = ownerA.as('a');
+    const product = await api
+      .post('/products', {
+        name: 'Discontinuado',
+        variants: [
+          { size: 'S', color: 'Rojo', cost: 10, price: 30, initialStock: 2 },
+        ],
+      })
+      .expect(201);
+    const id = product.body.id;
+    await api.patch(`/products/${id}`, { isActive: false }).expect(200);
+
+    const ids = (res: { body: { items: { id: string }[] } }) =>
+      res.body.items.map((item) => item.id);
+    expect(
+      ids(await api.get('/products?pageSize=100').expect(200)),
+    ).not.toContain(id);
+    expect(
+      ids(await api.get('/products?status=inactive&pageSize=100').expect(200)),
+    ).toEqual([id]);
+    expect(
+      ids(await api.get('/products?status=all&pageSize=100').expect(200)),
+    ).toContain(id);
+    const catalog = await api.get('/variants/catalog').expect(200);
+    expect(
+      catalog.body.some(
+        (variant: { productId: string }) => variant.productId === id,
+      ),
+    ).toBe(false);
+
+    await api.patch(`/products/${id}`, { isActive: true }).expect(200);
+    expect(ids(await api.get('/products?pageSize=100').expect(200))).toContain(
+      id,
+    );
+  });
+
+  it('al reactivar un producto dado de baja entero vuelven sus variantes', async () => {
+    const api = ownerA.as('a');
+    const product = await api
+      .post('/products', {
+        name: 'Con historial',
+        variants: [
+          { size: 'S', color: 'Verde', cost: 10, price: 30, initialStock: 1 },
+          { size: 'M', color: 'Verde', cost: 10, price: 30, initialStock: 1 },
+        ],
+      })
+      .expect(201);
+    // Tiene movimientos de stock, así que "eliminar" lo desactiva con sus variantes.
+    const removed = await api
+      .delete(`/products/${product.body.id}`)
+      .expect(200);
+    expect(removed.body.deactivated).toBe(true);
+    const back = await api
+      .patch(`/products/${product.body.id}`, { isActive: true })
+      .expect(200);
+    expect(back.body.isActive).toBe(true);
+    expect(
+      back.body.variants.every(
+        (variant: { isActive: boolean }) => variant.isActive,
+      ),
+    ).toBe(true);
+  });
+
+  it('el vendedor no desactiva productos y otro negocio no los ve', async () => {
+    await createUser(prisma, 'seller-off@test.local', { a: 'SELLER' });
+    const seller = await sessionFor(app, 'seller-off@test.local');
+    await seller
+      .as('a')
+      .patch(`/products/${a.productId}`, { isActive: false })
+      .expect(403);
+    await ownerB
+      .as('b')
+      .patch(`/products/${a.productId}`, { isActive: false })
+      .expect(404);
+    const others = await ownerB
+      .as('b')
+      .get('/products?status=all&pageSize=100')
+      .expect(200);
+    expect(
+      others.body.items.every(
+        (item: { id: string }) => item.id !== a.productId,
+      ),
+    ).toBe(true);
+  });
+});
