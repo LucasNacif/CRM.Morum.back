@@ -306,10 +306,10 @@ export class ProductsService {
 
   /**
    * Todas las prendas a la venta del negocio, para la copia que guarda el celular y le permite
-   * vender sin conexión. Solo lo que hace falta para escanear, buscar y cobrar.
+   * vender sin conexión. Solo lo que hace falta para escanear, buscar por nombre o por categoría y cobrar.
    */
-  catalog(businessId: string) {
-    return this.prisma.variant.findMany({
+  async catalog(businessId: string) {
+    const variants = await this.prisma.variant.findMany({
       where: { isActive: true, product: { businessId, isActive: true } },
       select: {
         id: true,
@@ -322,7 +322,25 @@ export class ProductsService {
         minStock: true,
         isActive: true,
         product: {
-          select: { id: true, name: true, brand: true, isActive: true },
+          select: {
+            id: true,
+            name: true,
+            brand: true,
+            isActive: true,
+            // Para llegar a la prenda por categoría en Vender, también sin conexión.
+            categoryId: true,
+            category: {
+              select: {
+                id: true,
+                name: true,
+                parent: { select: { id: true, name: true } },
+              },
+            },
+            images: {
+              select: { key: true, color: true },
+              orderBy: [{ position: 'asc' }, { createdAt: 'asc' }],
+            },
+          },
         },
       },
       orderBy: [
@@ -331,6 +349,13 @@ export class ProductsService {
         { size: 'asc' },
       ],
     });
+    return variants.map(({ product, ...variant }) => ({
+      ...variant,
+      product: {
+        ...product,
+        images: product.images.map((image) => this.images.present(image)),
+      },
+    }));
   }
 
   async listVariants(businessId: string, q: VariantsQueryDto) {

@@ -897,3 +897,33 @@ describe('colores', () => {
     await ownerB.as('b').delete(`/colors/${first.id}`).expect(404);
   });
 });
+
+describe('catálogo para vender', () => {
+  it('trae la categoría con su principal y sin productos desactivados ni de otro negocio', async () => {
+    const api = ownerA.as('a');
+    const main = await api.post('/categories', { name: 'Catálogo' }).expect(201);
+    const sub = await api.post('/categories', { name: 'Sub catálogo', parentId: main.body.id }).expect(201);
+    const product = await api
+      .post('/products', {
+        name: 'En catálogo',
+        categoryId: sub.body.id,
+        variants: [{ size: 'S', color: '', cost: 1, price: 2, initialStock: 1 }],
+      })
+      .expect(201);
+    const off = await api
+      .post('/products', { name: 'Fuera de catálogo', variants: [{ size: 'S', color: '', cost: 1, price: 2 }] })
+      .expect(201);
+    await api.patch(`/products/${off.body.id}`, { isActive: false }).expect(200);
+
+    type Item = { productId: string; product: { categoryId: string; category: { name: string; parent: { name: string } }; images: unknown[] } };
+    const catalog = (await api.get('/variants/catalog').expect(200)).body as Item[];
+    const item = catalog.find((variant) => variant.productId === product.body.id)!;
+    expect(item.product.categoryId).toBe(sub.body.id);
+    expect(item.product.category.name).toBe('Sub catálogo');
+    expect(item.product.category.parent.name).toBe('Catálogo');
+    expect(item.product.images).toEqual([]);
+    expect(catalog.some((variant) => variant.productId === off.body.id)).toBe(false);
+    const other = (await ownerB.as('b').get('/variants/catalog').expect(200)).body as Item[];
+    expect(other.some((variant) => variant.productId === product.body.id)).toBe(false);
+  });
+});
