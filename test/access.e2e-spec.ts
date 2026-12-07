@@ -819,3 +819,81 @@ describe('desactivar productos', () => {
     ).toBe(true);
   });
 });
+
+describe('colores', () => {
+  type Color = { id: string; name: string; variants: number };
+  const colors = async (business: string, session = ownerA) =>
+    (await session.as(business).get('/colors').expect(200)).body as Color[];
+
+  it('cada negocio tiene su lista y se completa con los colores que se cargan', async () => {
+    const api = ownerA.as('a');
+    // El fixture cargó "Negro" en los dos negocios.
+    expect((await colors('a')).map((c) => c.name)).toContain('Negro');
+    const product = await api
+      .post('/products', {
+        name: 'Colores',
+        variants: [
+          { size: 'S', color: 'negro', cost: 1, price: 2 },
+          { size: 'M', color: 'Turquesa', cost: 1, price: 2 },
+          { size: 'L', color: 'Único', cost: 1, price: 2 },
+          { size: 'XL', color: '', cost: 1, price: 2 },
+        ],
+      })
+      .expect(201);
+    // Se escribe como en la lista, y "Único" o vacío quedan "sin color".
+    expect(product.body.variants.map((v: { color: string }) => v.color).sort()).toEqual(['', '', 'Negro', 'Turquesa']);
+    const names = (await colors('a')).map((c) => c.name);
+    expect(names).toContain('Turquesa');
+    expect(names).not.toContain('Único');
+    expect((await colors('b', ownerB)).map((c) => c.name)).not.toContain('Turquesa');
+  });
+
+  it('renombrar un color cambia sus variantes; no se repiten nombres ni se juntan variantes', async () => {
+    const api = ownerA.as('a');
+    const created = await api.post('/colors', { name: 'Bordo' }).expect(201);
+    await api.post('/colors', { name: 'bordo' }).expect(409);
+    await api.post('/colors', { name: 'Único' }).expect(409);
+    const product = await api
+      .post('/products', {
+        name: 'Renombre',
+        variants: [
+          { size: 'S', color: 'Bordo', cost: 1, price: 2 },
+          { size: 'M', color: 'Bordo', cost: 1, price: 2 },
+          { size: 'M', color: 'Vino', cost: 1, price: 2 },
+        ],
+      })
+      .expect(201);
+    // "Vino" ya tiene talle M: pasar "Bordo" a "Vino" juntaría dos variantes.
+    const vino = (await colors('a')).find((c) => c.name === 'Vino')!;
+    await api.patch(`/colors/${created.body.id}`, { name: 'Vino' }).expect(409);
+    await api.patch(`/colors/${vino.id}`, { name: 'Bordo' }).expect(409);
+
+    await api.patch(`/colors/${created.body.id}`, { name: 'Bordó' }).expect(200);
+    const after = await api.get(`/products/${product.body.id}`).expect(200);
+    expect(after.body.variants.map((v: { color: string }) => v.color).sort()).toEqual(['Bordó', 'Bordó', 'Vino']);
+    expect((await colors('a')).find((c) => c.name === 'Bordó')?.variants).toBe(2);
+  });
+
+  it('borrar un color lo saca de la lista sin tocar las variantes', async () => {
+    const api = ownerA.as('a');
+    const product = await api
+      .post('/products', { name: 'Borrar color', variants: [{ size: 'S', color: 'Mostaza', cost: 1, price: 2 }] })
+      .expect(201);
+    const mostaza = (await colors('a')).find((c) => c.name === 'Mostaza')!;
+    await api.delete(`/colors/${mostaza.id}`).expect(204);
+    expect((await colors('a')).map((c) => c.name)).not.toContain('Mostaza');
+    const after = await api.get(`/products/${product.body.id}`).expect(200);
+    expect(after.body.variants[0].color).toBe('Mostaza');
+  });
+
+  it('el vendedor ve los colores pero no los cambia, y otro negocio no los encuentra', async () => {
+    await createUser(prisma, 'seller-color@test.local', { a: 'SELLER' });
+    const seller = await sessionFor(app, 'seller-color@test.local');
+    const [first] = await colors('a', seller);
+    await seller.as('a').post('/colors', { name: 'Coral' }).expect(403);
+    await seller.as('a').patch(`/colors/${first.id}`, { name: 'Coral' }).expect(403);
+    await seller.as('a').delete(`/colors/${first.id}`).expect(403);
+    await ownerB.as('b').patch(`/colors/${first.id}`, { name: 'Coral' }).expect(404);
+    await ownerB.as('b').delete(`/colors/${first.id}`).expect(404);
+  });
+});

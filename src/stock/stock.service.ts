@@ -42,7 +42,7 @@ export class StockService {
     if (variant.stock < 0 && input.quantity < 0 && !input.allowNegative) {
       const available = variant.stock - input.quantity;
       throw new ConflictException(
-        `Stock insuficiente para ${variant.product.name} (${variant.color} ${variant.size}): hay ${available} y se pidieron ${-input.quantity}`,
+        `Stock insuficiente para ${variant.product.name} (${[variant.color, variant.size].filter(Boolean).join(' ')}): hay ${available} y se pidieron ${-input.quantity}`,
       );
     }
     return tx.stockMovement.create({

@@ -103,7 +103,7 @@ export class LabelsService {
       if (!variant) throw new BadRequestException('Una de las variantes ya no existe');
       const label = {
         name: variant.product.name,
-        detail: `${variant.color} ${variant.size}`,
+        detail: [variant.color, variant.size].filter(Boolean).join(' '),
         barcode: variant.barcode,
       };
       for (let i = 0; i < item.copies; i++) labels.push(label);

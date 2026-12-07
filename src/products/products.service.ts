@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { paginated } from '../common/pagination.dto.js';
+import { resolveColors } from '../common/colors.js';
 import { roundPrice } from '../common/pricing.js';
 import { MovementType, Prisma } from '../generated/prisma/client.js';
 import { PrismaService, type Tx } from '../prisma/prisma.service.js';
@@ -113,7 +114,7 @@ export class ProductsService {
       const product = await tx.product.create({
         data: { ...data, businessId },
       });
-      await this.createVariants(tx, product, variants, userId);
+      await this.createVariants(tx, businessId, product, variants, userId);
       return this.present(
         await tx.product.findUniqueOrThrow({
           where: { id: product.id },
@@ -133,7 +134,7 @@ export class ProductsService {
   ) {
     await this.assertCategory(businessId, data.categoryId);
     const product = await tx.product.create({ data: { ...data, businessId } });
-    return this.createVariants(tx, product, variants, userId);
+    return this.createVariants(tx, businessId, product, variants, userId);
   }
 
   async update(businessId: string, id: string, dto: UpdateProductDto) {
@@ -214,14 +215,25 @@ export class ProductsService {
   ) {
     const product = await this.get(businessId, productId);
     return this.prisma.$transaction(async (tx) => {
-      const [variant] = await this.createVariants(tx, product, [dto], userId);
+      const [variant] = await this.createVariants(tx, businessId, product, [dto], userId);
       return tx.variant.findUniqueOrThrow({ where: { id: variant.id } });
     });
   }
 
   async updateVariant(businessId: string, id: string, dto: UpdateVariantDto) {
     await this.getVariant(businessId, id);
-    return this.prisma.variant.update({ where: { id }, data: dto });
+    return this.prisma.$transaction(async (tx) => {
+      const { color, ...data } = dto;
+      return tx.variant.update({
+        where: { id },
+        data: {
+          ...data,
+          ...(color !== undefined && {
+            color: (await resolveColors(tx, businessId, [color]))(color),
+          }),
+        },
+      });
+    });
   }
 
   async removeVariant(businessId: string, id: string) {
@@ -419,15 +431,18 @@ export class ProductsService {
 
   private async createVariants(
     tx: Tx,
+    businessId: string,
     product: { id: string },
     dtos: CreateVariantDto[],
     userId: string,
   ) {
     const created: { id: string }[] = [];
+    const colorOf = await resolveColors(tx, businessId, dtos.map((dto) => dto.color));
     for (const { initialStock = 0, barcode, ...data } of dtos) {
       const variant = await tx.variant.create({
         data: {
           ...data,
+          color: colorOf(data.color),
           productId: product.id,
           barcode: barcode ?? (await this.nextBarcode(tx)),
         },

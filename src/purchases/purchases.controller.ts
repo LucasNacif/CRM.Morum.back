@@ -65,9 +65,9 @@ export class NewVariantDto {
   @MaxLength(20)
   size: string;
 
+  /** Vacío es "sin color". */
   @Transform(trim)
   @IsString()
-  @MinLength(1)
   @MaxLength(40)
   color: string;
 
